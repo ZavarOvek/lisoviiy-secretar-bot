@@ -36,8 +36,13 @@ class RecordingSession(BaseSession):
     async def make_request(self, bot, method, timeout=None):
         self.requests.append(method)
         if isinstance(method, GetMe):
-            # Command-фільтр звіряє «/start@бот» з іменем бота.
-            return User(id=1, is_bot=True, first_name="Лісовий секретар", username="LisoviyTestBot")
+            # Command-фільтр звіряє «/start@бот» з іменем бота. Тип відповіді беремо з
+            # самого методу: до aiogram 3.34 це User, далі BotFullInfo (з active_usernames).
+            # model_construct, бо обов'язкові поля BotFullInfo змінюються між версіями,
+            # а фільтру потрібне лише ім'я.
+            return GetMe.__returning__.model_construct(
+                id=1, is_bot=True, first_name="Лісовий секретар", username="LisoviyTestBot"
+            )
         if isinstance(method, GetChat):
             # aiogram >= 3.32 читає з getChat додаткові імена бота (active_usernames).
             # model_construct: обов'язкові поля ChatFullInfo змінюються між версіями aiogram.
