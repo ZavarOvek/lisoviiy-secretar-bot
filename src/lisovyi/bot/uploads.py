@@ -34,8 +34,9 @@ from lisovyi.bot.handlers import answer_question
 from lisovyi.bot.places import all_places, find_place, human_place, place_keyboard
 from lisovyi.domain import PART_NAMES, DocumentKind, ForestPart, TextSource
 from lisovyi.ingest.classify import UploadClassification, classify_upload, upload_topic
-from lisovyi.ingest.forest_map import MapParseError, parse_forest_map
+from lisovyi.ingest.forest_map import parse_forest_map
 from lisovyi.ingest.parsers import Extracted
+from lisovyi.search.places import PlaceResolver
 from lisovyi.uploads.reading import UNREADABLE, UploadRejected, read_upload
 from lisovyi.uploads.service import (
     BeastInfo,
@@ -434,7 +435,10 @@ class UploadDialogue:
         assert pending.extracted is not None
         try:
             forest_map = parse_forest_map(pending.extracted.text)
-        except MapParseError as exc:
+            # Пошук будує такий самий PlaceResolver уже після запису карти в базу. Назву,
+            # з якої не виходить ключ, треба відсіяти тут: інакше бот не стартує з цією картою.
+            PlaceResolver(forest_map)
+        except ValueError as exc:  # MapParseError теж ValueError
             log.info("uploaded map %r is unreadable: %s", pending.filename, exc)
             forest_map = {}
         if len(forest_map) < MIN_MAP_GLOVES:

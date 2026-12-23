@@ -522,6 +522,18 @@ async def test_unreadable_map(world, text):
     assert world.dialogue.live(42) is None
 
 
+@pytest.mark.parametrize("glove", ["Hollow", "Під нами"], ids=["latin", "no-key-word"])
+async def test_map_with_an_unsearchable_glove_name_is_rejected(world, archive_map_text, glove):
+    await registered(world)
+    text = archive_map_text.replace("У соснах — хвойний ліс.", f"{glove} — хвойний ліс.")
+    assert glove in text
+    await send_file(world, "Карта лісу.txt", text.encode())
+
+    assert last_text(world) == texts.MAP_UNREADABLE
+    assert world.dialogue.live(42) is None
+    assert await documents(world, filename="Карта лісу.txt") == []
+
+
 # --- /name
 
 
