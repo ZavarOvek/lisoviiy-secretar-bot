@@ -7,11 +7,13 @@ import hashlib
 import io
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 
 import docx
 import pypdf
+import pypdfium2
 from docx.table import Table, _Cell
 
 from lisovyi.domain import TextSource
@@ -19,6 +21,10 @@ from lisovyi.ingest import ocr
 from lisovyi.ingest.ocr import ReviewItem
 
 log = logging.getLogger(__name__)
+
+# Таблиця шрифту в PDF може перетворити літеру на NUL або на половину сурогатної пари.
+# Postgres не зберігає ні того, ні іншого.
+_UNSTORABLE = re.compile("[\x00\ud800-\udfff]")
 
 
 class UnsupportedDocument(ValueError):
@@ -135,6 +141,7 @@ def _pdf_text(data: bytes, filename: str, transcripts: TranscriptStore | None) -
     try:
         reader = pypdf.PdfReader(io.BytesIO(data))
         text = "\n".join(page.extract_text() or "" for page in reader.pages)
+        text = _UNSTORABLE.sub("", text)
     except Exception as exc:
         raise UnsupportedDocument(f"{filename}: not a readable PDF ({exc!r})") from exc
     if text.strip():
@@ -148,7 +155,10 @@ def _pdf_text(data: bytes, filename: str, transcripts: TranscriptStore | None) -
                 log.warning("%s: using a transcript that is not verified", filename)
             return Extracted(transcript.text, TextSource.TRANSCRIPT)
 
-    text = ocr.ocr_pdf(data)
+    try:
+        text = ocr.ocr_pdf(data)
+    except pypdfium2.PdfiumError as exc:
+        raise UnsupportedDocument(f"{filename}: PDF cannot be rendered ({exc})") from exc
     if not text.strip():
         raise NoTextFound(f"{filename}: OCR found no text")
     return Extracted(text, TextSource.OCR, ocr.find_review_items(text))

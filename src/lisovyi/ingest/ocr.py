@@ -1,7 +1,9 @@
 """OCR сканованих PDF і пошук місць, яким OCR не варто довіряти."""
 
 import bisect
+import math
 import re
+import threading
 from dataclasses import dataclass
 
 import pypdfium2
@@ -11,6 +13,12 @@ from PIL import Image
 # Підібрано на архівних сканах із фоном «береста»: без бінаризації цифри плутаються
 # («350» → «850»). Не міняти без вимірювання на цих сканах.
 OCR_DPI = 300
+# Розмір сторінки задає сам PDF: файл на кілька сотень байтів може оголосити аркуш у десятки
+# метрів, і рендер з'їв би гігабайти пам'яті. Такі сторінки рендеримо дрібніше. A3 при 300 DPI
+# займає 17 млн пікселів, тож звичайних сканів межа не торкається.
+MAX_PAGE_PIXELS = 40_000_000
+# Зображення з довшою стороною tesseract не приймає (межа — 32767).
+MAX_PAGE_SIDE = 32_000
 BINARIZE_THRESHOLD = 110
 TESSERACT_LANG = "ukr"
 TESSERACT_CONFIG = "--psm 6"
@@ -21,20 +29,49 @@ def _binarize(image: Image.Image) -> Image.Image:
     return gray.point([0 if value < BINARIZE_THRESHOLD else 255 for value in range(256)])
 
 
+# PDFium не потокобезпечний, а файли звірів читають два потоки. Tesseract — окремий
+# процес, тож розпізнавання під локом не тримаємо.
+_PDFIUM_LOCK = threading.Lock()
+
+
+def _render_scale(width: float, height: float) -> float:
+    """Масштаб рендеру сторінки, розміри якої задано в пунктах (1/72 дюйма)."""
+    scale = OCR_DPI / 72
+    return min(
+        scale,
+        math.sqrt(MAX_PAGE_PIXELS / (width * height)),
+        MAX_PAGE_SIDE / max(width, height),
+    )
+
+
+def _render_page(pdf: pypdfium2.PdfDocument, index: int) -> Image.Image:
+    with _PDFIUM_LOCK:
+        page = pdf[index]
+        try:
+            bitmap = page.render(scale=_render_scale(*page.get_size()), grayscale=True)
+            try:
+                return _binarize(bitmap.to_pil())
+            finally:
+                bitmap.close()
+        finally:
+            page.close()
+
+
 def ocr_pdf(data: bytes) -> str:
     """Розпізнає всі сторінки PDF і повертає текст, сторінки розділені переносом рядка."""
-    pdf = pypdfium2.PdfDocument(data)
+    with _PDFIUM_LOCK:
+        pdf = pypdfium2.PdfDocument(data)
+        page_count = len(pdf)
     try:
-        pages = []
-        for page in pdf:
-            bitmap = page.render(scale=OCR_DPI / 72, grayscale=True)
-            image = _binarize(bitmap.to_pil())
-            pages.append(
-                pytesseract.image_to_string(image, lang=TESSERACT_LANG, config=TESSERACT_CONFIG)
+        return "\n".join(
+            pytesseract.image_to_string(
+                _render_page(pdf, index), lang=TESSERACT_LANG, config=TESSERACT_CONFIG
             )
-        return "\n".join(pages)
+            for index in range(page_count)
+        )
     finally:
-        pdf.close()
+        with _PDFIUM_LOCK:
+            pdf.close()
 
 
 @dataclass(frozen=True)

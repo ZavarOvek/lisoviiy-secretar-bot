@@ -6,6 +6,7 @@ import zipfile
 
 import docx
 import pypdf
+import pypdfium2
 import pytest
 
 from lisovyi.config import PROJECT_ROOT
@@ -222,6 +223,51 @@ def test_unverified_transcript_is_used_with_warning(tmp_path, caplog, fake_ocr):
 def test_ocr_without_any_text_is_unsupported(monkeypatch):
     monkeypatch.setattr(ocr, "ocr_pdf", lambda data: " \n\n ")
     with pytest.raises(NoTextFound, match="OCR found no text"):
+        extract_text((ARCHIVE / SCAN).read_bytes(), SCAN, None)
+
+
+def _pdf_with_unstorable_characters() -> bytes:
+    """PDF із текстом «лис», у якому шрифт додає NUL і половину сурогатної пари."""
+    cmap = (
+        b"begincmap 1 begincodespacerange <00> <FF> endcodespacerange 5 beginbfchar "
+        b"<01> <043B> <02> <0000> <03> <0438> <04> <D800> <05> <0441> endbfchar endcmap"
+    )
+    content = b"BT /F1 12 Tf 10 50 Td <0102030405> Tj ET"
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R"
+        b" /Resources << /Font << /F1 5 0 R >> >> >>",
+        b"<< /Length %d >> stream\n%s\nendstream" % (len(content), content),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 6 0 R >>",
+        b"<< /Length %d >> stream\n%s\nendstream" % (len(cmap), cmap),
+    ]
+    out = b"%PDF-1.4\n"
+    offsets = []
+    for number, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+    out += b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+    out += b"trailer << /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF" % (
+        len(objects) + 1,
+        xref,
+    )
+    return out
+
+
+def test_characters_postgres_cannot_store_are_dropped_from_pdf_text():
+    result = extract_text(_pdf_with_unstorable_characters(), "a.pdf", None)
+    assert (result.text, result.source) == ("лис", TextSource.TEXT)
+
+
+def test_pdf_that_cannot_be_rendered_is_unsupported(monkeypatch):
+    def ocr_pdf(data: bytes) -> str:
+        raise pypdfium2.PdfiumError("Failed to load page.")
+
+    monkeypatch.setattr(ocr, "ocr_pdf", ocr_pdf)
+    with pytest.raises(UnsupportedDocument, match="cannot be rendered"):
         extract_text((ARCHIVE / SCAN).read_bytes(), SCAN, None)
 
 
